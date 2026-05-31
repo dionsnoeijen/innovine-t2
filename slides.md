@@ -23,82 +23,67 @@ software where AI itself is a feature". Different perspective.
 
 ---
 
-## The architecture
+## Tool calling — the basics
 
-```
-                    ┌──────────────────────────┐
-   User ─────────►  │  Your Web App (existing) │
-                    │   ┌──────────────────┐   │
-                    │   │ AI Agent Surface │   │ ← WebSocket
-                    │   └────────┬─────────┘   │
-                    └────────────┼─────────────┘
-                                 │
-                    ┌────────────▼─────────────┐
-                    │   Agent Runner           │
-                    │   (Claude Agent SDK /    │
-                    │    Agno)                 │
-                    └────────────┬─────────────┘
-                                 │ tool calls
-                    ┌────────────▼─────────────┐
-                    │   Your tools (Python)    │
-                    │   - named                │
-                    │   - validated            │
-                    │   - authorized           │
-                    │   - auditable            │
-                    └────────────┬─────────────┘
-                                 │
-                            Database / APIs
+The LLM doesn't run code. It returns a structured response that says
+*"please call this function with these arguments"*.
+
+You give the model:
+- A list of **tools** — name + description + JSON schema for arguments
+- The user message
+- A loop that catches `tool_use` responses and runs them
+
+```json
+{
+  "name": "get_weather",
+  "description": "Get the current weather in a given location",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "location": {"type": "string", "description": "City name"}
+    },
+    "required": ["location"]
+  }
+}
 ```
 
-<span class="lead">No raw DB access. No arbitrary code. Every action is a named tool you wrote.</span>
+That's the whole mechanism. Everything else — MCP, Possession,
+agents, hierarchical orchestration — is built on top of this.
 
 Notes:
-This is the Possession architecture. The library is Python; bolts onto
-any existing web app via a WebSocket protocol. Agent runner uses either
-Agno or Claude Agent SDK under the hood. We use it across ~14 customer
-apps in our library — same shape every time.
+Land the primitive first. Once the audience sees that "tool calling"
+is fundamentally "model returns JSON saying which function to call",
+all the framework slides later make sense. Don't jump to abstractions
+before they've seen the raw mechanism.
 
 ---
 
-## Possession
+## Live — Claude picks a tool
 
-Python library, open source. The glue between your existing app and
-an AI agent that can drive it.
+Open the Anthropic Workbench (`console.anthropic.com`). Define two
+tools by hand:
 
-- WebSocket protocol (server ↔ client UI ↔ agent)
-- Agent runners — Agno + Claude Agent SDK
-- Your tools, your views, your layout — Possession just orchestrates
+- `get_weather(location)`
+- `send_email(to, subject, body)`
 
-<span class="lead">Note for this team: the library is Python. The *pattern* is portable — once you see how it works, building the equivalent in .NET is a matter of porting the protocol layer, not the concept.</span>
+Ask:
+*"What's the weather in Groningen, then email it to a colleague?"*
 
-Notes:
-Be upfront about the Python-vs-.NET tension. The audience will ask
-"can we use this in our stack?". The honest answer: yes for the pattern,
-no for the literal library. Show them how it works, give them what they
-need to port it.
+Claude replies with **`tool_use`** blocks — one per intended function,
+arguments filled in.
 
----
+We don't actually execute anything. The point: the model has decided
+**what** to call, with **what** arguments, in **what** order — using
+nothing but the descriptions and the user's text.
 
-## Tour: real apps, same shape
-
-Three customer apps from our library — different domains, same skeleton:
-
-- **Pharmacy assistant** — agent helps the pharmacist look up
-  interactions, flag stock issues, draft patient instructions
-- **Mortgage advisor** — agent collects client data via a guided form,
-  pulls product matches, drafts the advice document
-- **Recruiter** — agent reads CVs, matches them against open roles,
-  schedules first calls
-
-Same shape every time: existing web app, AI bolted on, explicit tools.
-
-<span class="lead">The pattern scales across domains because the boundary between "what the agent does" and "what the app does" is sharp.</span>
+<span class="lead">The rest of T2 is: how to build this responsibly, at scale, inside your apps.</span>
 
 Notes:
-Visual tour — show one or two of these live if time permits.
-`apotheek`, `hypotheek`, `recruiter` in `~/projects/polysynergy/`.
-Avoid showing customer-identifying data on screen. Goal: convey
-"this is real, not a toy".
+Live demo, 5-7 min. Workbench is the cleanest way to show it without
+writing any code. Define both tools in the UI, send the message, point
+at the JSON response. Optionally: change one tool's description and
+show the difference in which tools Claude picks — drives home that
+descriptions are the contract.
 
 ---
 
@@ -268,6 +253,87 @@ gets a summary back. Same shape works for any agent app: route by
 intent to the right subagent. Concrete example: a customer-support
 agent routes to billing-specialist / tech-specialist / escalation-
 specialist, each with different tools.
+
+---
+
+## Now scaled: a framework view
+
+```
+                    ┌──────────────────────────┐
+   User ─────────►  │  Your Web App (existing) │
+                    │   ┌──────────────────┐   │
+                    │   │ AI Agent Surface │   │ ← WebSocket
+                    │   └────────┬─────────┘   │
+                    └────────────┼─────────────┘
+                                 │
+                    ┌────────────▼─────────────┐
+                    │   Agent Runner           │
+                    │   (Claude Agent SDK /    │
+                    │    Agno)                 │
+                    └────────────┬─────────────┘
+                                 │ tool calls
+                    ┌────────────▼─────────────┐
+                    │   Your tools (Python)    │
+                    │   - named                │
+                    │   - validated            │
+                    │   - authorized           │
+                    │   - auditable            │
+                    └────────────┬─────────────┘
+                                 │
+                            Database / APIs
+```
+
+<span class="lead">Every layer we've discussed — tool definition, control, MCP, hierarchical — slotted into one architecture for shipping AI inside a real app.</span>
+
+Notes:
+This is the architecture diagram that used to open the section. Now
+it lands because the audience has seen the primitive (workbench),
+the engineering (control + bloat), the standards (MCP), and the
+orchestration (hierarchical). The diagram becomes "here's how it all
+fits in a real product" instead of "trust us, you'll see".
+
+---
+
+## Possession
+
+Python library, open source. The glue between your existing web app
+and an AI agent that can drive it.
+
+- WebSocket protocol (server ↔ client UI ↔ agent)
+- Agent runners — Agno + Claude Agent SDK
+- Your tools, your views, your layout — Possession just orchestrates
+
+<span class="lead">Note for this team: the library is Python. The *pattern* is portable — building the equivalent in .NET is a matter of porting the protocol layer, not the concept.</span>
+
+Notes:
+Be upfront about the Python-vs-.NET tension. The audience will ask
+"can we use this in our stack?". Honest answer: yes for the pattern,
+no for the literal library. Show how it works, give them what they
+need to port it.
+
+---
+
+## Tour: real apps, same shape
+
+Three customer apps from our library — different domains, same
+skeleton:
+
+- **Pharmacy assistant** — agent helps look up interactions, flag
+  stock issues, draft patient instructions
+- **Mortgage advisor** — agent collects client data via a guided
+  form, pulls product matches, drafts the advice document
+- **Recruiter** — agent reads CVs, matches them against open roles,
+  schedules first calls
+
+Same shape every time: existing web app, AI bolted on, explicit tools.
+
+<span class="lead">The pattern scales across domains because the boundary between "what the agent does" and "what the app does" is sharp.</span>
+
+Notes:
+Visual tour. Show one or two live if time permits. `apotheek`,
+`hypotheek`, `recruiter` in `~/projects/polysynergy/`. Avoid showing
+customer-identifying data on screen. Goal: convey "this is real,
+not a toy".
 
 ---
 
