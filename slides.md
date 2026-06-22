@@ -4,34 +4,70 @@
 
 ---
 
-## Beyond the chatbot
+## Tool calling — the simplest form
 
-A chatbot answers. A tool **does**.
+Tell Claude, in plain words, what functions you have.
+Ask it a question.
+It tells you which functions to call.
 
-- The shift in 2026: AI no longer lives in a chat panel — it lives
-  inside your application, calling your functions
-- Same LLM, different surface: the user clicks a button, the
-  agent operates the UI, or both at the same time
-- Smaller, sharper question: *what should the agent be allowed to do?*
+That's it. No API, no JSON, no SDK — just a chat.
 
-<span class="lead">Today: how to put AI inside your tools instead of next to them — without losing control of what it can do.</span>
+The "tool" is a description in your message. The "tool call" is
+Claude's reply naming what it would do.
+
+<span class="lead">Once you see this, all the rest of T2 is engineering on top: how to make this structured, safe, and scalable inside a real app.</span>
 
 Notes:
-Open the door. The greenfield + legacy demos from T1 covered "how
-do I build software with AI helping me". T2 covers "how do I build
-software where AI itself is a feature". Different perspective.
+Land the idea before the mechanics. The model is doing one thing:
+reading your function descriptions, matching them to the request,
+and saying what it would call. Everything later — `tool_use` blocks,
+MCP, Possession, agents — is engineering on top of this primitive.
 
 ---
 
-## Tool calling — the basics
+## Live — in a plain Claude chat
 
-The LLM doesn't run code. It returns a structured response that says
-*"please call this function with these arguments"*.
+Open `claude.ai`. Paste:
 
-You give the model:
-- A list of **tools** — name + description + JSON schema for arguments
-- The user message
-- A loop that catches `tool_use` responses and runs them
+```
+I have these functions:
+- get_weather(location): returns current weather for a city
+- send_email(to, subject, body): sends an email
+
+What would you call to get the weather in Groningen
+and email it to my colleague caimey@example.com?
+```
+
+Claude replies (in prose):
+
+```
+First I'd call get_weather("Groningen") to get the current
+conditions. Then I'd call send_email(
+    to="caimey@example.com",
+    subject="Weather in Groningen",
+    body="<the result from step 1>"
+) to send it.
+```
+
+<span class="lead">No tools were actually called. The model just *reasoned* about which to call, in what order, with what arguments — from descriptions alone.</span>
+
+Notes:
+Live demo, 3-5 min. Pure chat. Don't use Workbench, don't use the API.
+Just claude.ai. The point: pattern-matching function descriptions
+against intent is the *core* of tool calling. Optionally: change one
+description (e.g. say `send_email` only accepts internal addresses)
+and re-ask — show that descriptions are the contract.
+
+---
+
+## From chat to protocol
+
+Same idea, formalised so an application can use it.
+
+- Instead of describing functions in prose, you send them as a
+  structured list with JSON schemas
+- Instead of getting back prose, the model returns `tool_use` blocks
+- Your code parses them, runs the functions, sends results back
 
 ```json
 {
@@ -40,50 +76,42 @@ You give the model:
   "input_schema": {
     "type": "object",
     "properties": {
-      "location": {"type": "string", "description": "City name"}
+      "location": {"type": "string"}
     },
     "required": ["location"]
   }
 }
 ```
 
-That's the whole mechanism. Everything else — MCP, Possession,
-agents, hierarchical orchestration — is built on top of this.
+The pattern is identical. The packaging is what makes it
+machine-parseable.
+
+<span class="lead">Everything in the rest of this section — anatomy, control, MCP, hierarchical, Possession — is built on this loop.</span>
 
 Notes:
-Land the primitive first. Once the audience sees that "tool calling"
-is fundamentally "model returns JSON saying which function to call",
-all the framework slides later make sense. Don't jump to abstractions
-before they've seen the raw mechanism.
+Bridge from the chat demo to the API. Same primitive, formal wrapping.
+If time permits show the corresponding Workbench example side-by-side
+with the chat one — same question, different format of the answer.
 
 ---
 
-## Live — Claude picks a tool
+## Beyond the chatbot
 
-Open the Anthropic Workbench (`console.anthropic.com`). Define two
-tools by hand:
+A chatbot answers. A tool **does**.
 
-- `get_weather(location)`
-- `send_email(to, subject, body)`
+- The shift in 2026: AI no longer lives in a chat panel — it lives
+  inside your application, calling your functions
+- Same primitive (chat + tool descriptions), different surface: the
+  user clicks a button, the agent operates the UI, or both at once
+- Sharper question: *what should the agent be allowed to do?*
 
-Ask:
-*"What's the weather in Groningen, then email it to a colleague?"*
-
-Claude replies with **`tool_use`** blocks — one per intended function,
-arguments filled in.
-
-We don't actually execute anything. The point: the model has decided
-**what** to call, with **what** arguments, in **what** order — using
-nothing but the descriptions and the user's text.
-
-<span class="lead">The rest of T2 is: how to build this responsibly, at scale, inside your apps.</span>
+<span class="lead">Today: how to put this primitive inside your tools instead of next to them — without losing control of what it can do.</span>
 
 Notes:
-Live demo, 5-7 min. Workbench is the cleanest way to show it without
-writing any code. Define both tools in the UI, send the message, point
-at the JSON response. Optionally: change one tool's description and
-show the difference in which tools Claude picks — drives home that
-descriptions are the contract.
+Now that the audience has seen the chat-level primitive, this slide
+lands as "and here's where it goes from there". Bridge to the rest of
+the section. T1 covered "AI helps me build software"; T2 covers "AI
+itself is a feature in the software I build".
 
 ---
 
@@ -109,39 +137,63 @@ code, not in an LLM's head.
 ## A tool, end-to-end
 
 ```python
-class QuoteTool(Toolkit):
-    def create_quote(
-        self,
-        customer_id: str,
-        items: list[dict],
-        discount_pct: float = 0.0,
-    ) -> str:
-        """Create a new draft quote for a customer.
+def create_quote(
+    customer_id: str,
+    items: list[dict],
+    discount_pct: float = 0.0,
+) -> str:
+    """Create a new draft quote for a customer.
 
-        Args:
-            customer_id: The customer ID.
-            items: List of {product_id, quantity} dicts.
-            discount_pct: Discount on the total (0.0 - 0.5).
-        """
-        if not self.user.can("quote:create"):
-            return "Not authorized."
-        if discount_pct > 0.5:
-            return "Discount above 50% requires manager approval."
-        quote = self.quotes.create(
-            customer_id=customer_id,
-            items=items,
-            discount_pct=discount_pct,
-            status="draft",
-        )
-        return f"Quote {quote.number} created with total €{quote.total}."
+    Args:
+        customer_id: The customer ID.
+        items: List of {product_id, quantity} dicts.
+        discount_pct: Discount on the total (0.0 - 0.5).
+    """
+    if not current_user.can("quote:create"):
+        return "Not authorized."
+
+    if discount_pct > 0.5:
+        return "Discount above 50% requires manager approval."
+
+    quote = quotes_repo.create(
+        customer_id=customer_id,
+        items=items,
+        discount_pct=discount_pct,
+        status="draft",
+    )
+    return f"Quote {quote.number} created with total €{quote.total}."
 ```
 
-<span class="lead">The agent sees the docstring + signature. The tool body is your code, your rules.</span>
+The model never sees this Python. Something introspects the
+**signature + type hints + docstring** and generates the JSON schema
+from "From chat to protocol" — *that* is what the model receives:
+
+```
+name:        create_quote
+description: "Create a new draft quote for a customer."   ← docstring
+parameters:  customer_id: string   ← signature + type hints
+             items: array
+             discount_pct: number  (default 0.0)
+```
+
+<span class="lead">The docstring becomes the description. The type hints become the parameter schema. The body never leaves your server — the model only ever sees the generated contract.</span>
 
 Notes:
-Walk through the example: doc-string is the contract, auth check first,
-business rules next, return a string the LLM can use. The agent never
-touches the DB directly. Every action passes through this gate.
+This is the question to pre-empt: "how does the agent *see* the
+docstring?" It doesn't — not directly. A framework (Agno, the
+Anthropic SDK's tool helpers, or ten lines of your own glue) runs
+`inspect.signature()` + reads `__doc__`, builds the JSON schema we
+showed earlier, and sends *that*. The model returns a `tool_use` block
+with a name + arguments; your glue maps the name back to this function
+and calls it. So: docstring → description, type hints → parameter
+types, function name → tool name. The body — the auth check, the
+business rules, the DB write — runs entirely on your side and is
+invisible to the model. That's also why the docstring matters: it's
+not a comment, it's the spec the model reads to decide when to call.
+Authorization uses session context (`current_user`), never an
+LLM-provided argument — that would be a security hole. Next slides:
+Agno generates this schema *for* you and runs the loop; Possession
+adds 2-way UI.
 
 ---
 
@@ -256,20 +308,95 @@ specialist, each with different tools.
 
 ---
 
-## Now scaled: a framework view
+## Agno — a framework for the loop
+
+Open-source Python framework. Handles the parts you don't want to
+write yourself.
+
+- **The loop** — model → tool_use → execute → result → continue,
+  until the agent stops
+- **`Toolkit` base class** — group related functions, share state
+  (user, repos, configuration)
+- **Agent runner** — model + tools + memory + run management,
+  one object
+- **Provider-agnostic** — Anthropic, OpenAI, Mistral, local; swap
+  with one line
+
+```python
+from agno.agent import Agent
+from agno.tools.toolkit import Toolkit
+
+class QuoteToolkit(Toolkit):
+    def create_quote(
+        self, customer_id: str, items: list[dict],
+    ) -> str:
+        """Create a draft quote for a customer."""
+        if not self.user.can("quote:create"):
+            return "Not authorized."
+        # ... business logic
+        return f"Quote created."
+
+agent = Agent(
+    model=Claude(id="claude-opus-4-5"),
+    tools=[QuoteToolkit(user=current_user)],
+)
+agent.run("Draft a quote for customer 42 with 5 widgets")
+```
+
+<span class="lead">Same primitive as the chat demo. No more hand-rolling the loop.</span>
+
+Notes:
+First framework layer. Agno does the message-loop plumbing so you
+don't. Toolkit groups related functions and lets them share state
+(user session, repository handles). Multiple provider support means
+you swap from Anthropic to local in one line — useful for cost or
+compliance.
+
+---
+
+## Possession — 2-way UI
+
+Agno handles tool calling. Possession handles the **conversation
+between the agent and the user's screen**.
+
+The agent can:
+- **Navigate** the UI to relevant views
+- **Fill forms** field by field, as the user watches
+- **Render** components in named zones (notifications, side panel,
+  inspector) — not just text in a chat
+- **Highlight** items to draw attention
+
+And the user can:
+- **Reply** by clicking, typing, dragging — input flows back into
+  the conversation
+- **Approve / deny** agent actions before they happen
+- **Take over** mid-flow without restarting
+
+<span class="lead">WebSocket protocol underneath. Built on Agno + Claude Agent SDK. The pattern: AI doesn't sit *next to* your app, it operates *inside* it.</span>
+
+Notes:
+The reason to add Possession on top of Agno is the UI surface. Pure
+Agno is a chat-like loop. Possession adds RPC-over-WebSocket between
+the agent and the running web UI — so the agent's "action" can be
+"render this panel" or "highlight this row", and the user's "reply"
+can be a button click. .NET tension stays: library is Python, pattern
+portable.
+
+---
+
+## The Possession architecture
 
 ```
                     ┌──────────────────────────┐
    User ─────────►  │  Your Web App (existing) │
                     │   ┌──────────────────┐   │
                     │   │ AI Agent Surface │   │ ← WebSocket
-                    │   └────────┬─────────┘   │
+                    │   └────────┬─────────┘   │   (2-way)
                     └────────────┼─────────────┘
                                  │
                     ┌────────────▼─────────────┐
                     │   Agent Runner           │
-                    │   (Claude Agent SDK /    │
-                    │    Agno)                 │
+                    │   (Agno / Claude SDK)    │
                     └────────────┬─────────────┘
                                  │ tool calls
                     ┌────────────▼─────────────┐
@@ -283,33 +410,13 @@ specialist, each with different tools.
                             Database / APIs
 ```
 
-<span class="lead">Every layer we've discussed — tool definition, control, MCP, hierarchical — slotted into one architecture for shipping AI inside a real app.</span>
+<span class="lead">Every layer we've discussed — tool definition, control, MCP, hierarchical — slotted into one architecture.</span>
 
 Notes:
-This is the architecture diagram that used to open the section. Now
-it lands because the audience has seen the primitive (workbench),
-the engineering (control + bloat), the standards (MCP), and the
-orchestration (hierarchical). The diagram becomes "here's how it all
-fits in a real product" instead of "trust us, you'll see".
-
----
-
-## Possession
-
-Python library, open source. The glue between your existing web app
-and an AI agent that can drive it.
-
-- WebSocket protocol (server ↔ client UI ↔ agent)
-- Agent runners — Agno + Claude Agent SDK
-- Your tools, your views, your layout — Possession just orchestrates
-
-<span class="lead">Note for this team: the library is Python. The *pattern* is portable — building the equivalent in .NET is a matter of porting the protocol layer, not the concept.</span>
-
-Notes:
-Be upfront about the Python-vs-.NET tension. The audience will ask
-"can we use this in our stack?". Honest answer: yes for the pattern,
-no for the literal library. Show how it works, give them what they
-need to port it.
+Diagram lands because the audience has seen each layer build up:
+chat primitive → JSON protocol → control philosophy → engineering
+patterns → orchestration → Agno (loop framework) → Possession (UI
+layer). Unification slide, not introduction.
 
 ---
 
@@ -370,6 +477,59 @@ Section break. The next ~8 slides are the meat of T2. RAG is over-sold
 as "vectorise some text and ask the LLM". The reality has a lot more
 moving parts. Goal of this section: an honest mental model of what
 makes RAG work, and what makes it fail.
+
+---
+
+## RAG in ~15 lines — the framework version
+
+Same move as tool calling: start with the simplest thing that works.
+Agno's own recipe demo — point it at a PDF, ask a question.
+
+```python
+from agno.agent import Agent
+from agno.models.anthropic import Claude
+from agno.knowledge.knowledge import Knowledge
+from agno.knowledge.embedder.openai import OpenAIEmbedder
+from agno.vectordb.pgvector import PgVector, SearchType
+from agno.db.postgres import PostgresDb
+
+db_url = "postgresql+psycopg://ai:ai@localhost:5432/ai"
+
+knowledge = Knowledge(
+    vector_db=PgVector(
+        table_name="recipes", db_url=db_url,
+        search_type=SearchType.hybrid,        # vector + keyword
+        embedder=OpenAIEmbedder(),
+    ),
+    contents_db=PostgresDb(db_url=db_url),
+)
+knowledge.add_content(
+    url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf",
+)
+
+agent = Agent(
+    model=Claude(id="claude-opus-4-5"),
+    knowledge=knowledge,
+    search_knowledge=True,   # agentic RAG: the agent decides when to search
+)
+agent.print_response("How do I make Tom Kha Gai?")
+```
+
+<span class="lead">Fifteen lines and you have working RAG. The framework hides chunking, embedding, storage and retrieval. The rest of this section is *what it hid* — and when the defaults aren't enough.</span>
+
+Notes:
+This mirrors the tool-calling arc: simplest-thing-first, then peel it
+open. Agno's canonical recipe example (Agno v2 API, the version we run).
+`add_content` chunks the PDF, embeds each chunk, writes vectors to
+pgvector. `search_knowledge=True` is *agentic* RAG — the agent itself
+decides when to query the knowledge base, instead of stuffing every
+query through retrieval. `SearchType.hybrid` already gives vector +
+keyword (foreshadows the hybrid-retrieval slide later). The honest
+point to make out loud: this works, and for a clean PDF it's enough.
+Everything after this slide is the failure modes you hit on *real*
+corpora — bad chunks, stale docs, name lookups — and the choices that
+fix them. So the recipe demo is the "before", the legal workbench is
+the "after".
 
 ---
 
@@ -475,6 +635,37 @@ crucial for any multi-tenant app.
 
 ---
 
+## One vector, one fixed size
+
+A vector is a fixed-length list of numbers — 1536 floats — whether the
+chunk is one sentence or ten pages. Same budget, every time.
+
+```
+  small, focused chunk           big, mixed chunk
+  "Premium customers get         "Ch. 3 — pricing, returns,
+   a 10% volume discount."        shipping, warranty, tax, …"
+         │                                 │
+         ▼                                 ▼
+  [ 1536 floats ]  ◄── same size ──►  [ 1536 floats ]
+         │                                 │
+         ▼                                 ▼
+    ● one sharp direction          ✶ the average of 6 topics
+   matches the right query         matches everything, weakly
+```
+
+<span class="lead">A fixed-size vector is a fixed budget of meaning. One idea fits sharply. Cram in ten and the vector lands at their average — close to every query, precise for none.</span>
+
+Notes:
+This is the *why* behind chunking. The vector dimensionality never
+changes, so the more you stuff into one chunk, the more its meaning
+gets averaged into a blur — a centroid of everything in it. That's why
+"just embed the whole document" fails: one arrow can't point at six
+topics at once. Small-and-focused beats big-and-rich. But not *too*
+small — a three-word chunk has no context to match against. The art is
+splitting at the right seams, which is the next few slides.
+
+---
+
 ## Chunking strategies
 
 The vector model embeds a *chunk*, not a *document*. How you split
@@ -487,14 +678,73 @@ your documents shapes everything downstream.
 | **Recursive** | Split by paragraph, then sentence, then word | Sensible default |
 | **Section-aware** | Split on document structure (headings) | Best when documents have structure |
 | **Semantic** | Split where the topic shifts (embedding-based) | Slowest, sometimes best |
+| **Agentic** | An LLM reads the doc and picks the breakpoints + metadata | Structured, domain-specific text — **what the legal workbench uses** |
 
-<span class="lead">The choice depends on what's in your corpus. Try two or three; measure recall.</span>
+<span class="lead">The choice depends on what's in your corpus. Try two or three; measure recall. The further down this list, the more the splitter actually *understands* the document.</span>
 
 Notes:
 Don't pick the first one you see in a tutorial. Fixed-size chunking is
 the default in many demos and it's almost always wrong for real
 documents. Run a small eval with the same query against multiple
 chunking strategies — the difference is often huge.
+
+---
+
+## What overlap is actually for
+
+Each chunk is embedded and retrieved *alone*. A chunk holding half a
+fact embeds badly **and** answers badly.
+
+Query: *"How long do I have to request a refund?"*
+
+```
+WITHOUT overlap — the fact is cut in two:
+  chunk A: "…to request a refund, submit the form within"   ← no "30 days"
+  chunk B: "30 days of purchase. After that window…"        ← no "refund"
+
+  A matches the query but lacks the answer.
+  B has the answer but doesn't match the query.   → retrieval misses.
+
+WITH overlap — chunk B repeats A's tail:
+  chunk B: "…submit the form within 30 days of purchase…"
+
+  One chunk now holds "refund" + "30 days".       → it matches AND answers.
+```
+
+<span class="lead">Overlap rescues a fact that fell exactly on a cut — so the chunk that gets retrieved still contains the whole answer, not a dangling half-sentence.</span>
+
+Notes:
+This is the answer to "what is overlap actually *for*?" The mechanism
+is: chunks are embedded and retrieved independently, so a fact split
+across a boundary lives in two chunks that each only half-match. The
+half with the keyword ("refund") doesn't have the number; the half with
+the number doesn't have the keyword. Overlap repeats the seam so at
+least one chunk carries the complete fact — it matches the query *and*
+hands the LLM a usable answer. Walk the refund example slowly; it lands
+better than any abstract "context window" hand-wave.
+
+---
+
+## Overlap — the honest version
+
+So overlap helps. But notice *why* you needed it:
+
+- The size — 50? 100? 200 tokens? — is **genuinely arbitrary**. You're
+  guessing how far an idea spills across a cut you made blind.
+- It's a **band-aid for a dumb splitter**. More overlap = safer recall,
+  but duplicate chunks, more storage, more re-embedding cost.
+- Split at *real* boundaries — sentence, section, agentic — and the fact
+  never lands on a seam in the first place. The need evaporates.
+
+<span class="lead">Overlap is insurance against a blind cut. Fix the cutting and you stop paying the premium.</span>
+
+Notes:
+The honest follow-up: overlap only exists because the splitter can't
+read. It's arbitrary, and that's fine to say out loud. The moment you
+split on structure or let an LLM pick the breakpoints, the refund
+sentence stays whole and overlap stops earning its keep. Don't tune
+overlap for hours — change the splitter. This is also the natural
+bridge into the agentic-chunking slide a few ahead.
 
 ---
 
@@ -514,6 +764,47 @@ Notes:
 Engineering advice: dump your first 100 chunks to a markdown file and
 literally read them. You'll spot the broken ones in minutes. This is
 the single most under-done step in RAG projects.
+
+---
+
+## Agentic chunking — let the splitter read
+
+Every trap above comes from splitting *blind* — a regex that can't read.
+So hand the whole document to something that can.
+
+```
+  Full document
+        │
+        ▼
+  LLM: "Return the breakpoints + metadata per chunk, as JSON"
+        │
+        ▼
+  [ { start, end, heading, party, type }, … ]
+        │
+        ▼
+  Chunks that respect real structure — sections, arguments and
+  tables kept whole, each already tagged with its metadata.
+
+  Fallback → evenly-spaced splits snapped to sentence boundaries
+  if the LLM fails or returns bad JSON.
+```
+
+- **One LLM call per document.** Indexed once, queried forever — the cost
+  amortises to nothing.
+- **No overlap needed** — it splits where ideas actually end.
+- **Metadata for free** — same pass tags party, section, type.
+
+<span class="lead">For structured, domain-specific text an LLM understands the document better than any regex. One call per doc, paid back on every query after.</span>
+
+Notes:
+This is the slide Dion most wanted up front: agentic chunking is *the*
+differentiator, not a footnote. Frame it as the answer to the traps —
+the whole previous slide is "blind splitting breaks things", and this
+is "so stop splitting blind". The case study next shows the real
+implementation (`smart_agentic_chunking.py`): full doc → LLM → JSON
+breakpoints + per-chunk metadata, with a fixed-spacing fallback. Stress
+that it's a one-time indexing cost, not per-query — that's what makes an
+LLM-in-the-loop affordable here.
 
 ---
 
@@ -547,16 +838,20 @@ unstructured Dutch") and the stack. Next two slides land the *why*.
 <actual chunk content>
 ```
 
-That prefix is embedded *together* with the chunk content. So
-"plaintiff's argument about liability" matches even before you
-filter on metadata. Filtering is a *second* line of defence, not
-the first.
+That prefix is embedded *together* with the chunk content. So when a
+user searches *"what did the plaintiff argue about liability?"*, the
+words **plaintiff** and **liability** land right next to a chunk whose
+prefix literally reads `Party: Plaintiff` and `Parent: §3.2
+Aansprakelijkheid` (= liability) — a match in vector space *before* a
+single metadata filter runs. Filtering becomes a *second* line of
+defence, not the first.
 
-**Agentic chunking.** Instead of fixed-size or sentence splits, the
-full document goes to an LLM that returns breakpoint positions +
-per-chunk metadata. Fallback to evenly-spaced splits if it fails.
+**Agentic chunking** (as on the previous slide) is the other half: the
+LLM picks the breakpoints *and* fills in that metadata prefix in the
+same pass. Structure-aware splits and metadata-aware embeddings come
+from one call.
 
-<span class="lead">For domain-specific text, the LLM understands document structure better than a regex ever will. The cost — one LLM call per document — pays back forever.</span>
+<span class="lead">Together: chunks split where the meaning ends, then embedded with their own context baked in. The retrieval is metadata-aware before a single filter runs.</span>
 
 Notes:
 The metadata trick is the highest-leverage choice. Most projects do
